@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import type { NFA, MatchResult, MatchStep, RegexTemplate, ASTNode } from '../types'
+import type { NFA, MatchResult, MatchStep, RegexTemplate, ASTNode, GroupCapture, GroupTimelineStep } from '../types'
 
 const GROUP_COLORS = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#8b5cf6', '#ec4899', '#14b8a6']
 
@@ -208,11 +208,90 @@ function matchTransition(state: StateNode, symbol: string): number[] {
   return results
 }
 
-function runMatch(states: StateNode[], startState: number, input: string): MatchResult {
+function getGroupPositions(pattern: string, input: string): Array<{ start: number; end: number; value: string } | null> {
+  try {
+    const regex = new RegExp(pattern, 'd')
+    const match = regex.exec(input)
+    if (!match) return []
+
+    const indices = (match as any).indices
+    if (!indices) {
+      return match.slice(1).map(() => null)
+    }
+
+    return indices.slice(1).map((idx: [number, number] | undefined, i: number) => {
+      if (!idx) return null
+      return {
+        start: idx[0],
+        end: idx[1],
+        value: input.substring(idx[0], idx[1])
+      }
+    })
+  } catch {
+    try {
+      const regex = new RegExp(pattern)
+      const match = regex.exec(input)
+      if (!match) return []
+      return match.slice(1).map(() => null)
+    } catch {
+      return []
+    }
+  }
+}
+
+function buildGroupTimeline(steps: MatchStep[], input: string, groupPositions: Array<{ start: number; end: number; value: string } | null>, matchStartPos: number): GroupTimelineStep[] {
+  const timeline: GroupTimelineStep[] = []
+
+  for (const step of steps) {
+    const groups: GroupCapture[] = groupPositions.map((pos, idx) => {
+      if (!pos) {
+        return {
+          groupIndex: idx + 1,
+          startPos: -1,
+          endPos: -1,
+          value: '',
+          isActive: false
+        }
+      }
+
+      const currentCharPos = step.charIndex
+      const hasStarted = currentCharPos >= pos.start
+      const hasEnded = currentCharPos >= pos.end
+      const isActive = hasStarted && !hasEnded
+
+      let currentValue = ''
+      if (hasStarted) {
+        const endIdx = hasEnded ? pos.end : currentCharPos + 1
+        currentValue = input.substring(pos.start, endIdx)
+      }
+
+      return {
+        groupIndex: idx + 1,
+        startPos: pos.start,
+        endPos: pos.end,
+        value: hasEnded ? pos.value : currentValue,
+        isActive
+      }
+    })
+
+    timeline.push({
+      stepIndex: step.stepIndex,
+      charIndex: step.charIndex,
+      groups
+    })
+  }
+
+  return timeline
+}
+
+function runMatch(states: StateNode[], startState: number, input: string, pattern: string): MatchResult {
   const steps: MatchStep[] = []
   let backtracks = 0
   let stepIndex = 0
   const startTime = performance.now()
+
+  let finalMatchStart = -1
+  let finalMatchEnd = -1
 
   // Try to match from each position
   for (let startPos = 0; startPos <= input.length; startPos++) {
@@ -268,13 +347,23 @@ function runMatch(states: StateNode[], startState: number, input: string): Match
     }
 
     if (matched || (startPos === input.length && currentStates.some(s => states[s].isAccept))) {
+      finalMatchStart = startPos
+      finalMatchEnd = matchEnd
       const matchText = input.substring(startPos, matchEnd)
       const duration = performance.now() - startTime
+
+      const groupPositions = getGroupPositions(pattern, input)
+      const groupTimeline = buildGroupTimeline(steps, input, groupPositions, startPos)
+
+      const groups = groupPositions.map(p => p ? p.value : '').filter((_, i) => groupPositions[i] !== null || i < groupPositions.length)
+      if (groups.length === 0) groups.push(matchText)
+
       return {
         matched: true,
         matchText,
-        groups: [matchText],
+        groups,
         steps,
+        groupTimeline,
         backtracks,
         totalSteps: stepIndex,
         duration: Math.round(duration * 100) / 100
@@ -283,7 +372,7 @@ function runMatch(states: StateNode[], startState: number, input: string): Match
   }
 
   const duration = performance.now() - startTime
-  return { matched: false, matchText: '', groups: [], steps, backtracks, totalSteps: stepIndex, duration: Math.round(duration * 100) / 100 }
+  return { matched: false, matchText: '', groups: [], steps, groupTimeline: [], backtracks, totalSteps: stepIndex, duration: Math.round(duration * 100) / 100 }
 }
 
 export function computeNFA(nfaResult: ReturnType<typeof buildNFA>): NFA {
@@ -421,7 +510,7 @@ export const useRegexStore = defineStore('regex', () => {
     try {
       const built = buildNFA(pattern.value)
       nfa.value = computeNFA(built)
-      matchResult.value = runMatch(built.states, built.startState, testString.value)
+      matchResult.value = runMatch(built.states, built.startState, testString.value, pattern.value)
       ast.value = parseAST(pattern.value)
       currentStep.value = 0
     } catch (e: any) {

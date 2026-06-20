@@ -31,11 +31,26 @@ export interface MatchStep {
   isMatch: boolean
 }
 
+export interface GroupCapture {
+  groupIndex: number
+  startPos: number
+  endPos: number
+  value: string
+  isActive: boolean
+}
+
+export interface GroupTimelineStep {
+  stepIndex: number
+  charIndex: number
+  groups: GroupCapture[]
+}
+
 export interface MatchResult {
   matched: boolean
   matchText: string
   groups: string[]
   steps: MatchStep[]
+  groupTimeline: GroupTimelineStep[]
   backtracks: number
   totalSteps: number
   duration: number

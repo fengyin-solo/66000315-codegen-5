@@ -13,6 +13,7 @@
 
       <div class="lg:w-1/2 space-y-4">
         <NfaVisualizer />
+        <GroupTimeline />
         <MatchHighlight />
       </div>
 
@@ -62,6 +63,7 @@ import { onMounted } from 'vue'
 import { useRegexStore } from './store/regex'
 import RegexEditor from './components/RegexEditor.vue'
 import NfaVisualizer from './components/NfaVisualizer.vue'
+import GroupTimeline from './components/GroupTimeline.vue'
 import MatchHighlight from './components/MatchHighlight.vue'
 import TemplateLibrary from './components/TemplateLibrary.vue'
 
