@@ -212,35 +212,58 @@ function getGroupPositions(pattern: string, input: string): Array<{ start: numbe
   try {
     const regex = new RegExp(pattern, 'd')
     const match = regex.exec(input)
-    if (!match) return []
-
-    const indices = (match as any).indices
-    if (!indices) {
-      return match.slice(1).map(() => null)
+    if (!match) {
+      return []
     }
 
-    return indices.slice(1).map((idx: [number, number] | undefined, i: number) => {
-      if (!idx) return null
-      return {
-        start: idx[0],
-        end: idx[1],
-        value: input.substring(idx[0], idx[1])
-      }
-    })
+    const indices = (match as any).indices
+    if (indices && Array.isArray(indices)) {
+      return indices.slice(1).map((idx: [number, number] | undefined) => {
+        if (!idx) return null
+        return {
+          start: idx[0],
+          end: idx[1],
+          value: input.substring(idx[0], idx[1])
+        }
+      })
+    }
+
+    if (match.length > 1) {
+      return fallbackGroupPositions(pattern, input, match.length - 1)
+    }
+    return []
   } catch {
     try {
       const regex = new RegExp(pattern)
       const match = regex.exec(input)
-      if (!match) return []
-      return match.slice(1).map(() => null)
+      if (!match || match.length <= 1) return []
+      return fallbackGroupPositions(pattern, input, match.length - 1)
     } catch {
       return []
     }
   }
 }
 
-function buildGroupTimeline(steps: MatchStep[], input: string, groupPositions: Array<{ start: number; end: number; value: string } | null>, matchStartPos: number): GroupTimelineStep[] {
+function fallbackGroupPositions(pattern: string, input: string, groupCount: number): Array<{ start: number; end: number; value: string } | null> {
+  const result: Array<{ start: number; end: number; value: string } | null> = []
+  for (let i = 0; i < groupCount; i++) {
+    result.push(null)
+  }
+  return result
+}
+
+function buildGroupTimeline(
+  steps: MatchStep[],
+  input: string,
+  groupPositions: Array<{ start: number; end: number; value: string } | null>,
+  matchStartPos: number,
+  matchEndPos: number
+): GroupTimelineStep[] {
   const timeline: GroupTimelineStep[] = []
+
+  if (groupPositions.length === 0 || steps.length === 0) {
+    return timeline
+  }
 
   for (const step of steps) {
     const groups: GroupCapture[] = groupPositions.map((pos, idx) => {
@@ -256,13 +279,15 @@ function buildGroupTimeline(steps: MatchStep[], input: string, groupPositions: A
 
       const currentCharPos = step.charIndex
       const hasStarted = currentCharPos >= pos.start
-      const hasEnded = currentCharPos >= pos.end
+      const hasEnded = currentCharPos + 1 >= pos.end
       const isActive = hasStarted && !hasEnded
 
       let currentValue = ''
       if (hasStarted) {
-        const endIdx = hasEnded ? pos.end : currentCharPos + 1
-        currentValue = input.substring(pos.start, endIdx)
+        const endIdx = hasEnded ? pos.end : Math.min(currentCharPos + 1, pos.end)
+        if (endIdx > pos.start) {
+          currentValue = input.substring(pos.start, endIdx)
+        }
       }
 
       return {
@@ -352,11 +377,37 @@ function runMatch(states: StateNode[], startState: number, input: string, patter
       const matchText = input.substring(startPos, matchEnd)
       const duration = performance.now() - startTime
 
-      const groupPositions = getGroupPositions(pattern, input)
-      const groupTimeline = buildGroupTimeline(steps, input, groupPositions, startPos)
+      let groupPositions = getGroupPositions(pattern, input)
+      const nativeMatch = (() => {
+        try { return new RegExp(pattern).exec(input) } catch { return null }
+      })()
+      const groupCount = nativeMatch ? Math.max(0, nativeMatch.length - 1) : 0
 
-      const groups = groupPositions.map(p => p ? p.value : '').filter((_, i) => groupPositions[i] !== null || i < groupPositions.length)
+      if (groupPositions.length === 0 && groupCount > 0) {
+        groupPositions = Array(groupCount).fill(null)
+      }
+
+      if (groupPositions.length > 0) {
+        groupPositions = groupPositions.map((pos, idx) => {
+          if (pos) return pos
+          const nativeValue = nativeMatch && nativeMatch[idx + 1] !== undefined ? nativeMatch[idx + 1] : ''
+          if (nativeValue && matchText.includes(nativeValue)) {
+            const gStart = startPos + matchText.indexOf(nativeValue)
+            return { start: gStart, end: gStart + nativeValue.length, value: nativeValue }
+          }
+          return { start: startPos, end: matchEnd, value: nativeValue || matchText }
+        })
+      }
+
+      const groups = groupPositions.map(p => p ? p.value : (nativeMatch && nativeMatch[groupPositions.indexOf(p) + 1]) || '')
+      if (groups.length === 0 && nativeMatch && nativeMatch.length > 1) {
+        for (let i = 1; i < nativeMatch.length; i++) {
+          groups.push(nativeMatch[i] || '')
+        }
+      }
       if (groups.length === 0) groups.push(matchText)
+
+      const groupTimeline = buildGroupTimeline(steps, input, groupPositions, startPos, matchEnd)
 
       return {
         matched: true,
@@ -482,7 +533,7 @@ export function parseAST(pattern: string): ASTNode {
 
 export const useRegexStore = defineStore('regex', () => {
   const pattern = ref('^([a-zA-Z0-9._%+-]+)@([a-zA-Z0-9.-]+)\\.([a-zA-Z]{2,})$')
-  const testString = ref('user@example.com admin@mail.org invalid-email')
+  const testString = ref('user@example.com')
   const currentStep = ref(0)
   const isPlaying = ref(false)
   const nfa = ref<NFA | null>(null)
